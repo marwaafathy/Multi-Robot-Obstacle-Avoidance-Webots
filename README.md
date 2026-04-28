@@ -51,7 +51,7 @@ This project implements **two robots** in Webots that:
 | Obstacle Threshold | 80-200 |
 
 ##  Demo
-![Demo](demo.gif.mp4)
+![Demo](demo.gif)
 
 ##  Author
 [Marwa Fathy ]
