@@ -1,0 +1,159 @@
+from controller import Robot
+
+# ======================
+# Initialization
+# ======================
+timestep = 64
+robot = Robot()
+
+left_motor  = robot.getDevice('left wheel motor')
+right_motor = robot.getDevice('right wheel motor')
+left_motor.setPosition(float('inf'))
+right_motor.setPosition(float('inf'))
+left_motor.setVelocity(0.0)
+right_motor.setVelocity(0.0)
+
+# --- Line sensors ---
+sensor_names = ['gs0', 'gs1', 'gs2']
+line_sensors = [robot.getDevice(n) for n in sensor_names]
+for s in line_sensors:
+    s.enable(timestep)
+
+# --- Obstacle sensors ---
+obstacle_sensor_names = ['ps0', 'ps1', 'ps2', 'ps5', 'ps6', 'ps7']
+ps = [robot.getDevice(n) for n in obstacle_sensor_names]
+for s in ps:
+    s.enable(timestep)
+
+# ---- Parameters ----
+BASE_SPEED         = 3.0
+TURN_SPEED         = 2.0
+SEARCH_SPEED       = 1.5
+THRESHOLD          = 600
+OBSTACLE_THRESHOLD = 200
+ROBOT_THRESHOLD    =100
+AVOID_TIME         = 30
+REVERSE_TIME       = 15
+
+# ======================
+# State variables
+# ======================
+last_side   = "RIGHT"
+avoid_timer = 0
+mode        = "LINE"
+
+# ======================
+# Obstacle detection
+# ======================
+def obstacle_detected(values):
+    front = values[2] > OBSTACLE_THRESHOLD or values[3] > OBSTACLE_THRESHOLD
+    left  = values[0] > OBSTACLE_THRESHOLD or values[1] > OBSTACLE_THRESHOLD
+    right = values[4] > OBSTACLE_THRESHOLD or values[5] > OBSTACLE_THRESHOLD
+    return front, left, right
+
+# ======================
+# Line controller
+# ======================
+def esp32_controller(ll, lc, lr):
+    global last_side
+
+    if lc:
+        if ll and not lr:
+            return "SLIGHT_LEFT"
+        elif lr and not ll:
+            return "SLIGHT_RIGHT"
+        else:
+            return "FORWARD"
+
+    if ll:
+        last_side = "LEFT"
+        return "TURN_LEFT"
+
+    if lr:
+        last_side = "RIGHT"
+        return "TURN_RIGHT"
+
+    return "SEARCH"
+
+# ======================
+# Motor speeds
+# ======================
+def get_speeds(state):
+    global last_side
+
+    if state == "FORWARD":
+        return BASE_SPEED, BASE_SPEED
+    elif state == "SLIGHT_LEFT":
+        return BASE_SPEED * 0.6, BASE_SPEED
+    elif state == "SLIGHT_RIGHT":
+        return BASE_SPEED, BASE_SPEED * 0.6
+    elif state == "TURN_LEFT":
+        return -TURN_SPEED * 0.7, TURN_SPEED
+    elif state == "TURN_RIGHT":
+        return TURN_SPEED, -TURN_SPEED * 0.7
+    elif state == "SEARCH":
+        if last_side == "LEFT":
+            return -SEARCH_SPEED * 0.5, SEARCH_SPEED
+        else:
+            return SEARCH_SPEED, -SEARCH_SPEED * 0.5
+
+    return 0.0, 0.0
+
+# ======================
+# Main Loop
+# ======================
+while robot.step(timestep) != -1:
+
+    # --- LINE SENSORS ---
+    sv = [s.getValue() for s in line_sensors]
+    ll = sv[0] < THRESHOLD
+    lc = sv[1] < THRESHOLD
+    lr = sv[2] < THRESHOLD
+
+    # --- OBSTACLE SENSORS ---
+    ps_values = [s.getValue() for s in ps]
+    front_obs, left_obs, right_obs = obstacle_detected(ps_values)
+
+    print(f"L={ll} C={lc} R={lr} | MODE={mode}")
+
+    # ======================
+    # 🚧 OBSTACLE → avoid
+    # ======================
+    if mode == "LINE" and (front_obs or left_obs or right_obs):
+        mode = "AVOID"
+        avoid_timer = 0
+
+    if mode == "AVOID":
+        avoid_timer += 1
+
+        if avoid_timer < REVERSE_TIME:
+            left_motor.setVelocity(-BASE_SPEED)
+            right_motor.setVelocity(-BASE_SPEED)
+        else:
+            left_motor.setVelocity(-TURN_SPEED)
+            right_motor.setVelocity(TURN_SPEED)
+
+        on_line = ll or lc or lr
+        if avoid_timer > AVOID_TIME and on_line:
+            mode = "LINE"
+            avoid_timer = 0
+
+        continue
+
+    # ======================
+    # 🛣️ LINE FOLLOWING
+    # ======================
+    if ll and lc and not lr:
+        left_motor.setVelocity(BASE_SPEED * 0.6)
+        right_motor.setVelocity(BASE_SPEED)
+        continue
+
+    if lr and lc and not ll:
+        left_motor.setVelocity(BASE_SPEED)
+        right_motor.setVelocity(BASE_SPEED * 0.6)
+        continue
+
+    raw = esp32_controller(ll, lc, lr)
+    ls, rs = get_speeds(raw)
+    left_motor.setVelocity(ls)
+    right_motor.setVelocity(rs)
